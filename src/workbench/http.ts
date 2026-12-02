@@ -18,10 +18,12 @@ function send(response: ServerResponse, status: number, body: unknown): void {
 function errorStatus(code: string): number {
   switch (code) {
     case "NOT_FOUND":
-    case "UNKNOWN_OPERATION": return 404;
+    case "UNKNOWN_OPERATION":
+    case "CHECKPOINT_NOT_FOUND": return 404;
     case "CONFLICT":
     case "INCOMPATIBLE":
-    case "PLAN_MISMATCH": return 409;
+    case "PLAN_MISMATCH":
+    case "CHECKPOINT_MISMATCH": return 409;
     case "PAYLOAD_LIMIT": return 413;
     case "METHOD": return 405;
     case "STORAGE_UNAVAILABLE": return 503;
@@ -29,8 +31,12 @@ function errorStatus(code: string): number {
     case "INTERNAL":
     case "PLAN":
     case "STORE":
-    case "CORRUPT": return 500;
+    case "CORRUPT":
+    case "CHECKPOINT_CORRUPT":
+    case "RESUME_MISMATCH": return 500;
     case "FORMAT": return 400;
+    // 其余业务/额度/图校验拒绝（SHAPE、BUDGET、BOUNDARY、CHECKPOINT_INVALID、
+    // CHECKPOINT_INCOMPLETE、RESUME_LIMIT、NUMERIC 等）沿用工作台约定返回 422。
     default: return 422;
   }
 }

@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { demand, fields, identifier, WorkbenchError } from "../graph/wire.js";
 import { canonical, digest, digestId } from "./digest.js";
 
-export const COLLECTIONS = ["graphs", "inputs", "plans", "runs", "calibrations"] as const;
+export const COLLECTIONS = ["graphs", "inputs", "plans", "runs", "calibrations", "checkpoints", "resumptions"] as const;
 export type Collection = typeof COLLECTIONS[number];
 export const MAX_RECORD_BYTES = 64 * 2 ** 20;
 
@@ -74,6 +74,19 @@ export class Ledger {
       .map(entry => entry.name.slice(prefix.length, -5))
       .filter(version => /^[A-Za-z][A-Za-z0-9_-]{0,47}$/.test(version))
       .sort();
+  }
+
+  /** 列出某集合已持久化记录的内容键（文件名去掉 .json），临时文件不计入。 */
+  listKeys(collection: Collection): string[] {
+    const directory = join(this.root, collection);
+    try {
+      return readdirSync(directory, { withFileTypes: true })
+        .filter(entry => entry.isFile() && entry.name.endsWith(".json") && !entry.name.startsWith("."))
+        .map(entry => entry.name.slice(0, -5))
+        .sort();
+    } catch {
+      return [];
+    }
   }
 
   checkDirectories(): void {

@@ -73,11 +73,59 @@ try {
   assert.deepEqual(historic.run.outputs, outputs);
   const replay = await call<ReturnType<Workbench["replayRun"]>>("replay-run", { runId: run.id });
   assert.equal(replay.matched, true);
+
+  // 两个工作时段：在已完成的 project 共享投影边界暂停，凭检查点凭据换一份计划接续。
+  const paused = await call<ReturnType<Workbench["pauseRun"]>>("pause-run", {
+    inputId, planId: planId, boundary: "project",
+  });
+  assert.equal(paused.value.boundary.nodeId, "project");
+  assert.equal(paused.value.valueBytes, 24); // project 16B + 仍存活的 bias 8B
+  assert.deepEqual(Object.keys(paused.value.values).sort(), ["bias", "project"]);
+  assert.equal(paused.value.segment1.visits, 8);
+  const continuationPlan = await call<ReturnType<Workbench["registerPlan"]>>("register-plan", {
+    inputId, config: { budgetBytes: 80, buffers: "reuse", kernels: "scalar" },
+  });
+  const resumeLimits = { checkpointBytes: 24, bufferBytes: 64, accessQuota: 24 };
+  const resumePreview = await call<ReturnType<Workbench["planResume"]>>("plan-resume", {
+    checkpointId: paused.id, planId: continuationPlan.id, limits: resumeLimits,
+  });
+  assert.equal(resumePreview.feasible, true, JSON.stringify(resumePreview.blocking));
+  assert.equal(resumePreview.resources.bufferBytes.required, 64);
+  assert.equal(resumePreview.resources.accessQuota.used, 24);
+  const resumed = await call<ReturnType<Workbench["resumeRun"]>>("resume-run", {
+    checkpointId: paused.id, planId: continuationPlan.id, limits: resumeLimits,
+  });
+  assert.deepEqual(resumed.value.outputs, outputs);
+  assert.equal(resumed.value.comparison.exact, true);
+  assert.equal(resumed.value.segment1.visits, 8);
+  assert.equal(resumed.value.segment2.visits, 24);
+  const resumeAudit = await call<ReturnType<Workbench["auditResume"]>>("audit-resume", { resumeId: resumed.id });
+  assert.equal(resumeAudit.verified, true);
+  const quotaRefusal = await call<{ error: { code: string; details: { stage: string; constraint: string } } }>(
+    "resume-run",
+    { checkpointId: paused.id, planId: continuationPlan.id, limits: { checkpointBytes: 24, bufferBytes: 64, accessQuota: 1 } },
+    422,
+  );
+  assert.equal(quotaRefusal.error.code, "RESUME_LIMIT");
+  assert.equal(quotaRefusal.error.details.stage, "resources");
+  assert.equal(quotaRefusal.error.details.constraint, "accessQuota");
+  // 被拒后原检查点仍可凭原计划成功接续。
+  const retry = await call<ReturnType<Workbench["resumeRun"]>>("resume-run", {
+    checkpointId: paused.id, planId: planId, limits: resumeLimits,
+  });
+  assert.equal(retry.value.comparison.exact, true);
+
   console.log(JSON.stringify({
     score: outputs.score.data, quality: outputs.quality.data,
     allocatedBytes: stats.requiredBytes, reusedWrites: stats.reusedWrites,
     budgetRefusal: refusal.error.code, shapeRefusal: shapeError.error.code,
     calibrated: calibration.value.passed, originalVersion: historic.graph.graph.version, replay: replay.matched,
+    checkpoint: {
+      id: paused.id.slice(0, 12), boundary: paused.value.boundary.nodeId, valueBytes: paused.value.valueBytes,
+      segment1Visits: paused.value.segment1.visits, segment2Visits: resumed.value.segment2.visits,
+      resumedExact: resumed.value.comparison.exact, auditVerified: resumeAudit.verified,
+      quotaRefusal: quotaRefusal.error.code, retryExact: retry.value.comparison.exact,
+    },
   }));
 } finally {
   await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
